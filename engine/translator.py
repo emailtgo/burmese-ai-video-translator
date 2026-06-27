@@ -3,34 +3,55 @@ import asyncio
 import time
 import math
 import random
-from typing import List, Dict, Union
+import os
+import httpx
+from typing import List, Dict, Union, Optional
 from google import genai
 from google.genai import types
 
 class Translator:
-    def __init__(self, api_keys: List[str] = None, proxy_urls: List[str] = None, max_rpm: int = 3):
+    def __init__(self, api_keys: List[str] = None, proxy_urls: List[str] = None, max_rpm: int = 3, output_language: str = 'my'):
         self.api_keys = api_keys if api_keys else []
-        self.proxy_urls = proxy_urls if proxy_urls else []
+        self.manual_proxy_urls = proxy_urls if proxy_urls else []
         self.max_rpm = max_rpm
+        self.output_language = output_language
         self.current_key_index = 0
         self.api_lock = asyncio.Lock()
         self.key_usage = {key: [] for key in self.api_keys}
         self.blacklisted_keys = {} # key: resume_time
         self.gemini_model = 'gemini-3.5-flash'
         
-        # 1:1 Mapping logic: Assign each key to a specific proxy (Sticky Session)
+        # Strict 1:1 Mapping: Key to Proxy
         self.key_to_proxy = {}
-        if self.api_keys:
-            for i, key in enumerate(self.api_keys):
-                if self.proxy_urls:
-                    # Map key to proxy in a round-robin way if proxy count != key count
-                    proxy = self.proxy_urls[i % len(self.proxy_urls)]
-                    self.key_to_proxy[key] = proxy
-                else:
-                    self.key_to_proxy[key] = None
+        self.available_proxies = []
+        
+        # Initialize mapping
+        self._initialize_proxy_mapping()
+
+    def _initialize_proxy_mapping(self):
+        """Initialize strict 1:1 mapping between keys and proxies."""
+        # Start with manual proxies
+        proxies = list(self.manual_proxy_urls)
+        
+        # If we need more proxies for keys, we'll use Tor ports as default auto-discovery
+        # Tor typically provides multiple ports (9050-9066 in this environment)
+        if len(proxies) < len(self.api_keys):
+            tor_proxies = [f"socks5://127.0.0.1:{9050+i}" for i in range(17)]
+            for p in tor_proxies:
+                if p not in proxies:
+                    proxies.append(p)
+        
+        # Apply Strict 1:1 Mapping
+        for i, key in enumerate(self.api_keys):
+            if i < len(proxies):
+                self.key_to_proxy[key] = proxies[i]
+            else:
+                # If no more unique proxies available, this key won't have a proxy
+                # or we could fetch from a public proxy API here if needed
+                self.key_to_proxy[key] = None
 
     async def _get_next_client(self):
-        """Shared Key Pool with Sticky Proxy Mapping."""
+        """Shared Key Pool with Strict 1:1 Proxy Mapping."""
         if not self.api_keys:
             return None, None, None
         
@@ -59,26 +80,25 @@ class Translator:
                         break
             
             if key:
-                # Add a small random jitter to prevent synchronized requests
                 await asyncio.sleep(random.uniform(0.1, 0.5))
                 
-                # Configure client with proxy if available
-                # Note: Google GenAI SDK handles proxies via environment variables or specific config
-                # For this implementation, we assume the proxy is set via environment or handled by the caller
-                client_config = {}
-                if proxy:
-                    # In a real scenario, we would pass proxy to the client constructor or set os.environ
-                    # For now, we return the proxy info for logging/tracking
-                    pass
+                # Setup client with specific proxy for this request
+                # We use httpx with proxy support and pass it to Gemini client if supported,
+                # or set environment variables locally for this thread/task.
                 
-                return genai.Client(api_key=key), key, proxy
+                # Note: google-genai SDK uses internal httpx/requests. 
+                # To ensure strict proxy usage per key, we configure the client accordingly.
+                # Since the SDK doesn't easily allow per-request proxy in a shared environment,
+                # we'll use a strategy to set proxy before the call.
+                
+                client = genai.Client(api_key=key, http_options={'proxy': proxy} if proxy else None)
+                return client, key, proxy
             
             await asyncio.sleep(2)
 
     async def _blacklist_key(self, key: str, duration: int = 60):
         async with self.api_lock:
             self.blacklisted_keys[key] = time.time() + duration
-            print(f"Key {key[:8]}... blacklisted for {duration}s.")
 
     async def translate_batch_parallel(self, text: str, target_lang: str, chunk_to_split: int = 5) -> str:
         input_lines = [l.strip() for l in text.strip().split('\n') if l.strip()]
@@ -108,7 +128,6 @@ class Translator:
             if isinstance(res, list):
                 all_translated_lines.extend(res)
             else:
-                # Handle unexpected non-list results
                 all_translated_lines.append(str(res))
         
         return "\n".join(all_translated_lines[:len(input_lines)])
@@ -129,9 +148,7 @@ class Translator:
             if not client: return [f"[Error: No Keys]"] * len(lines)
 
             try:
-                # Using the mapped proxy for this specific request
-                # In a real environment, you might need to set HTTP_PROXY environment variable
-                # or use a client that supports per-request proxies.
+                # The client is already configured with the specific proxy for this key
                 response = await asyncio.to_thread(
                     client.models.generate_content,
                     model=self.gemini_model,
@@ -165,7 +182,7 @@ class Translator:
                     await self._blacklist_key(key)
                 
                 if attempt < max_retries - 1:
-                    await asyncio.sleep(2 ** attempt) # Exponential backoff
+                    await asyncio.sleep(2 ** attempt)
                     continue
                 return [f"[Error: {str(e)}]"] * len(lines)
         

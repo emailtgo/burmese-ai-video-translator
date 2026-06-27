@@ -1,7 +1,6 @@
 """
 AI Services Integration - Upgraded with Gemini 3.5 Flash Multimodal Support
-Handles Gemini AI for both audio transcription and script generation.
-OpenAI Whisper is removed to simplify requirements and API key management.
+Handles Gemini AI for both audio transcription and translation.
 """
 
 import os
@@ -20,10 +19,6 @@ except ImportError:
     genai = None
 
 
-# ============================================================================
-# GEMINI AI - MULTIMODAL SERVICES (UPGRADED TO V3 LOGIC)
-# ============================================================================
-
 class AIScriptService:
     def __init__(self, api_keys: List[str], max_rpm: int = 9):
         self.translator = Translator(api_keys=api_keys, max_rpm=max_rpm)
@@ -32,7 +27,6 @@ class AIScriptService:
     async def transcribe_audio_gemini(self, audio_file_path: str) -> Optional[str]:
         """
         Transcribe audio file using Gemini 3.5 Flash (Multimodal)
-        Replaces OpenAI Whisper.
         """
         if not self.translator.api_keys:
             st.error("Gemini API keys are required for transcription.")
@@ -45,13 +39,10 @@ class AIScriptService:
 
             st.info("📤 Uploading audio to Gemini for transcription...")
             
-            # Upload file to Gemini
             with open(audio_file_path, "rb") as f:
                 audio_bytes = f.read()
             
-            # For Gemini API, we can send bytes directly for small files 
-            # or use the File API for larger ones. Here we use direct generation for simplicity.
-            prompt = "Please transcribe this audio file into Burmese text accurately. Provide only the transcript."
+            prompt = "Please transcribe this audio file accurately in its original language. Provide only the transcript."
             
             response = await asyncio.to_thread(
                 client.models.generate_content,
@@ -71,17 +62,17 @@ class AIScriptService:
             st.error(f"Error transcribing audio with Gemini: {str(e)}")
             return None
 
-    async def generate_movie_recap_script(
+    async def translate_content(
         self,
-        transcript_or_text: str,
-        video_duration: Optional[float] = None,
+        text: str,
+        target_language: str,
         custom_prompt: Optional[str] = None
     ) -> Optional[str]:
         """
-        Generate Burmese movie recap script using Gemini 3.5 Flash
+        Translate the content into the target language accurately.
         """
         if not self.translator.api_keys:
-            st.error("Gemini API keys are required for script generation.")
+            st.error("Gemini API keys are required for translation.")
             return None
         
         try:
@@ -89,29 +80,22 @@ class AIScriptService:
             if not client:
                 return None
 
-            duration_hint = ""
-            if video_duration:
-                target_words = int((video_duration / 60) * 130)
-                duration_hint = f"\n\nEstimated target length: approximately {target_words} words (for {video_duration/60:.1f} minutes of video)."
-            
             custom_instruction = f"\n\nAdditional instructions: {custom_prompt}" if custom_prompt else ""
             
             prompt = f"""
-            You are a professional movie recap writer for Burmese audiences. 
+            You are a professional translator.
             
-            Please create an engaging and concise movie recap script in Burmese based on the following content:
+            Please translate the following content into natural, accurate, and clear {target_language} language:
             
-            {transcript_or_text}
+            {text}
             
             Requirements:
-            1. Write in clear, conversational Burmese language
-            2. Keep the recap engaging and entertaining
-            3. Include key plot points and important character developments
-            4. Add some emotional depth and humor where appropriate
-            5. Format the script with clear sections (Introduction, Plot Summary, Key Scenes, Conclusion)
-            6. Make it suitable for voiceover narration{duration_hint}{custom_instruction}
+            1. Maintain the original meaning and tone of the content.
+            2. Use clear and natural {target_language} phrasing.
+            3. Ensure the translation is easy to understand for the target audience.
+            4. If there are technical terms, provide the most appropriate {target_language} equivalent.{custom_instruction}
             
-            Please provide the script directly without any preamble or explanation.
+            Please provide the translated text directly without any preamble or explanation.
             """
             
             response = await asyncio.to_thread(
@@ -126,16 +110,16 @@ class AIScriptService:
                 st.error("Gemini API returned empty response.")
                 return None
         except Exception as e:
-            st.error(f"Error generating script with Gemini: {str(e)}")
+            st.error(f"Error translating content with Gemini: {str(e)}")
             return None
 
-    async def refine_script(
+    async def refine_translation(
         self,
-        original_script: str,
+        original_text: str,
         refinement_instruction: str
     ) -> Optional[str]:
         """
-        Refine or edit script using Gemini 3.5 Flash
+        Refine or edit translation using Gemini 3.5 Flash
         """
         if not self.translator.api_keys:
             return None
@@ -144,11 +128,11 @@ class AIScriptService:
             client = await self.translator._get_next_client()
             if not client: return None
 
-            prompt = f"Refine this Burmese script based on: {refinement_instruction}\n\nScript:\n{original_script}"
+            prompt = f"Refine this translation based on: {refinement_instruction}\n\nContent:\n{original_text}"
             response = await asyncio.to_thread(client.models.generate_content, model=self.model_name, contents=prompt)
             return response.text.strip() if response.text else None
         except Exception as e:
-            st.error(f"Error refining script: {str(e)}")
+            st.error(f"Error refining translation: {str(e)}")
             return None
 
 
@@ -168,14 +152,3 @@ def extract_audio_from_video(video_file_path: str) -> Optional[str]:
     except Exception as e:
         st.error(f"Error extracting audio: {str(e)}")
         return None
-
-
-def validate_api_keys(gemini_keys: List[str]) -> Dict[str, Union[bool, str]]:
-    """
-    Validate Gemini API keys
-    """
-    valid_count = sum(1 for key in gemini_keys if key and len(key) > 20)
-    return {
-        "gemini_valid": valid_count > 0,
-        "gemini_message": f"✅ {valid_count} Gemini API key(s) active" if valid_count > 0 else "⚠️ No valid Gemini API keys"
-    }

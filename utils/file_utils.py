@@ -1,6 +1,5 @@
 import os
 import tempfile
-import yt_dlp
 from moviepy.editor import VideoFileClip
 from typing import Optional, Dict
 
@@ -29,20 +28,5 @@ def extract_audio(video_path: str) -> Optional[str]:
         video.audio.write_audiofile(temp_audio, verbose=False, logger=None)
         video.close()
         return temp_audio
-    except Exception:
-        return None
-
-def download_youtube_info(url: str) -> Optional[Dict]:
-    """Get YouTube video info without downloading full video"""
-    ydl_opts = {'quiet': True, 'no_warnings': True}
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            return {
-                "title": info.get('title'),
-                "duration": info.get('duration'),
-                "description": info.get('description'),
-                "url": url
-            }
     except Exception:
         return None
